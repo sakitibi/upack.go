@@ -4,7 +4,23 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
+	"unicode/utf16"
 )
+
+var MergeMap = map[string]string{}
+
+func ResolveMergeMap(nested map[string]map[string]string) map[string]string {
+	merged := make(map[string]string)
+	for k, v := range nested {
+		if strings.HasPrefix(k, "GATTAI_MAP_") && v != nil {
+			for mk, mv := range v {
+				merged[mk] = mv
+			}
+		}
+	}
+	return merged
+}
 
 type SEncodeManager struct {
 	ConversionMap map[string]string
@@ -40,10 +56,10 @@ func (m *SEncodeManager) Initialize() error {
 
 	m.InitialXor = int(math.Floor(rng() * 256))
 	m.MagicSalt = int(math.Floor(rng() * 256))
-	m.PoisonKey = int(math.Floor(rng()*7) + 1)
+	m.PoisonKey = int(math.Floor(rng()*7)) + 1
 
 	m.LogicSequence = make([]int, 16)
-	for i := 0; i < 16; i++ {
+	for i := range 16 {
 		m.LogicSequence[i] = int(math.Floor(rng() * 8))
 	}
 
@@ -57,7 +73,7 @@ func (m *SEncodeManager) Initialize() error {
 
 func (m *SEncodeManager) executeShuffle(words []string, rng func() float64) {
 	length := len(words)
-	for pass := 0; pass < 2; pass++ {
+	for range 2 {
 		for i := length - 1; i > 0; i-- {
 			offset := m.LogicSequence[i%len(m.LogicSequence)]
 			j := int(math.Floor(rng() * float64(i+1)))
@@ -70,8 +86,8 @@ func (m *SEncodeManager) executeShuffle(words []string, rng func() float64) {
 
 			if i%32 == 0 {
 				charSum := 0
-				for _, r := range words[i] {
-					charSum += int(r)
+				for _, u := range utf16.Encode([]rune(words[i])) {
+					charSum += int(u)
 				}
 				if (charSum & 0xFF) > 128 {
 					rng()
@@ -82,12 +98,12 @@ func (m *SEncodeManager) executeShuffle(words []string, rng func() float64) {
 }
 
 func (m *SEncodeManager) buildMapping(words []string) {
-	m.ConversionMap = make(map[string]string)
-	m.ReverseMap = make(map[string]int)
-	assignedIndices := make(map[int]bool)
+	m.ConversionMap = make(map[string]string, 256)
+	m.ReverseMap = make(map[string]int, 256)
+	assignedIndices := make(map[int]bool, 256)
 	currentIdx := m.LogicSequence[0]
 
-	for i := 0; i < 256; i++ {
+	for i := range 256 {
 		step := m.LogicSequence[i%16] + 1
 
 		for assignedIndices[currentIdx%256] {
@@ -104,7 +120,8 @@ func (m *SEncodeManager) buildMapping(words []string) {
 		currentIdx += step
 	}
 
-	m.JunkWords = words[256:]
+	m.JunkWords = make([]string, len(words)-256)
+	copy(m.JunkWords, words[256:])
 }
 
 func (m *SEncodeManager) DynamicMorphTable(separatorCount int) error {
@@ -121,32 +138,26 @@ func (m *SEncodeManager) DynamicMorphTable(separatorCount int) error {
 }
 
 func (m *SEncodeManager) GetSeed(key string) uint32 {
-	keyBytes := []byte(key)
-	combined := append(keyBytes, m.IV...)
-
 	var h uint32 = 0x811c9dc5
-	for _, b := range combined {
-		h ^= uint32(b)
+	for _, u := range utf16.Encode([]rune(key)) {
+		h ^= uint32(u)
 		h *= 0x01000193
 	}
 	return h
 }
 
-// TS版 (sencodeManager.ts) の LCG RNG と完全に一致させる
 func (m *SEncodeManager) CreateRng(seed uint32) func() float64 {
-	s := int32(seed)
+	s := seed
 	return func() float64 {
 		s = s*1664525 + 1013904223
-		unsigned := uint32(s)
-		return float64(unsigned) / 4294967296.0
+		return float64(s) / 4294967296.0
 	}
 }
 
-// TS版と完全に一致する1バイト署名生成
 func (m *SEncodeManager) GenerateSignature(data []byte) byte {
-	sig := m.MagicSalt
-	for i := 0; i < len(data); i++ {
-		sig = ((sig ^ int(data[i])) * 0x01000193) & 0xFF
+	sig := uint32(m.MagicSalt)
+	for _, v := range data {
+		sig = ((sig ^ uint32(v)) * 0x01000193) & 0xFF
 	}
 	return byte(sig)
 }
@@ -165,7 +176,7 @@ func (m *SEncodeManager) ApplyLogic(val, xor, salt, step int) byte {
 	case 4:
 		return byte((val ^ (xor + salt)) & 0xFF)
 	case 5:
-		return byte(((val ^ salt) ^ step) & 0xFF)
+		return byte(((val ^ salt) ^ (step & 0xFF)) & 0xFF)
 	default:
 		return byte((val ^ xor) & 0xFF)
 	}
@@ -185,7 +196,7 @@ func (m *SEncodeManager) ReverseLogic(val, xor, salt, step int) byte {
 	case 4:
 		return byte((val ^ (xor + salt)) & 0xFF)
 	case 5:
-		return byte((val ^ step ^ salt) & 0xFF)
+		return byte(((val ^ (step & 0xFF)) ^ salt) & 0xFF)
 	default:
 		return byte((val ^ xor) & 0xFF)
 	}

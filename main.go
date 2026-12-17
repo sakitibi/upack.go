@@ -120,9 +120,7 @@ func main() {
 		}
 
 		end := 10
-		if len(fakeBytes) < end {
-			end = len(fakeBytes)
-		}
+		end = min(len(fakeBytes), end)
 		fmt.Printf("間違った鍵でのデコード結果(偽のランダムデータ): %x...\n", fakeBytes[:end])
 	}
 }
